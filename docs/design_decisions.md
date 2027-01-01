@@ -12,3 +12,41 @@
 | Replace the dictionary for each API test | Exercises the real handlers while isolating records | The fixture depends on the storage implementation |
 
 See the [milestone review](milestone_notes/milestone1.md) for verification.
+
+## M2.4 — Multipart PDF ingestion
+
+- Replace the M1 JSON creation contract with one required PDF file. Derive
+  counts from the bytes and return metadata separately from cleaned pages.
+  The old M1 examples are historical. Raw counts include extraction newlines.
+- Keep metadata and extraction together under one UUID. A single insert after
+  successful processing prevents incomplete records. One pop removes both.
+- [PyMuPDF does not support multithreaded use](https://pymupdf.readthedocs.io/en/latest/recipes-multiprocessing.html).
+  Await a single spawned process per app instance. A separate asynchronous lock
+  serializes bounded reads and processing without holding the dictionary lock.
+  This costs process startup, memory and interprocess copies. One server worker
+  is required for consistent in-memory state.
+- Use positive environment limits checked at startup. Reject encrypted documents,
+  including owner-only encryption, and check page count before extracting text.
+  The [upload policy](../README.md#upload-errors-and-limits) describes error
+  responses and the distinction between request-body limits and file limits.
+
+## Part 2.5
+
+Hash the bounded original bytes with SHA-256 before extraction. Exact byte
+identity catches renames. Re-exporting the same text can produce a different
+PDF. The digest stays internal. UUID filenames separate identity from display
+names and exclusive creation prevents overwrites.
+
+The upload lock serializes processing. Hashing and disk writes run in worker
+threads. A process-local lock protects both indexes and file changes, so slow
+disk operations can delay reads. Failed writes trigger best-effort cleanup.
+Crashes or cleanup failures can leave files behind. Only one server worker
+is supported. See the [restart policy](../README.md#local-storage-and-restarts).
+
+## M2.6 and M2.7 — Verification
+
+Rasterize synthetic text to exercise valid PDFs without a text layer. Keep
+punctuation and idempotence together in the cleaner tests. Document DELETE
+storage errors in OpenAPI. Time cleaning within the real extractor and
+subtract that interval from extraction to avoid double counting. Preserve raw
+trials alongside medians in the [review](milestone_notes/milestone2.md#benchmark).

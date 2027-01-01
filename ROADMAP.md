@@ -1,7 +1,6 @@
 # Project roadmap
 
-M0 and M1 are complete. M2 through M11 are planned. The acceptance criteria
-for those milestones describe work still to be done.
+M0 through M2 are complete. M3 through M11 are planned.
 
 ## Verified milestones
 
@@ -9,6 +8,8 @@ for those milestones describe work still to be done.
 - [x] M1.1 — Create the package and directory layout, pin and install direct dependencies, verify imports, versions, pip consistency and Git exclusions.
 - [x] M1 — Started Uvicorn with reload and verified six operations over HTTP.
   All 34 tests passed in both orders. See the [review notes](docs/milestone_notes/milestone1.md).
+
+- [x] M2 — Verified multipart ingestion, cleaned pages, rejection paths, local storage and five synthetic benchmark sizes. See the [review](docs/milestone_notes/milestone2.md).
 
 ## Milestones
 
@@ -35,3 +36,15 @@ for those milestones describe work still to be done.
 4. 1.4 Document management REST APIs — verified in-memory metadata creation, listing, retrieval, deletion and validation
 5. 1.5 Automated testing using Pytest — 34 cases passed in normal and reverse order. A temporary 201-to-200 mutation triggered the creation assertion.
 6. 1.6 Code review, documentation and interview preparation — complete. See the [decision log](docs/design_decisions.md) and [interview guide](docs/interview_questions.md).
+
+## M2 sequence
+
+1. 2.1 PDF processing fundamentals — studied
+2. 2.2 Dependencies and standalone extraction — 11 extractor cases passed, 45 total.
+3. 2.3 Text cleaning and metadata preservation — verified raw and cleaned counts,
+   blank-page positions and idempotence across 16 cleaning cases. All 62 tests passed.
+4. 2.4 PDF upload API and validation — multipart creation and cleaned pages implemented.
+   Verified configurable size and page limits. All 59 tests passed.
+5. 2.5 Duplicate detection and file management — verified session SHA-256 checks, UUID storage, cleanup and restart behavior in temporary directories. All 70 tests passed.
+6. 2.6 Automated testing and experiments — 72 passed, 0 failed, 0 skipped. Recorded seven trials per size after two warm-ups.
+7. 2.7 Documentation and interview preparation — complete. Review, decisions, benchmark methodology and interview exercises documented.

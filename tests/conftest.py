@@ -1,14 +1,21 @@
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import documents
 from app.main import app
 
 
+@pytest.fixture(autouse=True)
+def upload_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    directory = tmp_path / "uploads"
+    monkeypatch.setenv("PDF_UPLOAD_DIR", str(directory))
+    return directory
+
+
 @pytest.fixture
-def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    monkeypatch.setattr(documents, "documents", {})
+def client(upload_dir: Path) -> Iterator[TestClient]:
     with TestClient(app) as test_client:
+        assert app.state.store.directory == upload_dir
         yield test_client
