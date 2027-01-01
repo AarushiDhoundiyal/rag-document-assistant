@@ -1,0 +1,61 @@
+# Python and test artifacts
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local tools and secrets
+.aws/
+.agents/
+.codex/
+.env
+.env.*
+!.env.example
+.envrc
+secrets/
+secrets.toml
+credentials
+credentials.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local databases and SQLite sidecars
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# Private inputs, extracted data and generated indexes
+data/
+uploads/
+documents/
+private/
+private_documents/
+*.[pP][dD][fF]
+*.faiss
+*.index
+indexes/
+faiss_index/
+
+# Downloaded models and caches
+.cache/
+.huggingface/
+.ollama/
+model_cache/
+/models/
+
+# Temporary files and logs
+tmp/
+temp/
+logs/
+*.log
+*.log.*
+*.tmp
+*.swp
+*~
