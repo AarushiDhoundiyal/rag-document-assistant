@@ -295,15 +295,15 @@ def test_failed_delete_keeps_record(client: TestClient, upload_dir: Path, monkey
     assert client.delete(url).status_code == 204
 
 
-def test_restart_retains_only_files(upload_dir: Path) -> None:
+def test_restart_retains_files_and_metadata(upload_dir: Path) -> None:
     data = make_pdf("Persist")
     with TestClient(app) as first:
         assert app.state.store.directory == upload_dir
         record = first.post("/documents", files=pdf_file(data)).json()
     with TestClient(app) as second:
         assert app.state.store.directory == upload_dir
-        assert second.get("/documents").json() == []
-        assert second.get(f"/documents/{record['id']}").status_code == 404
-        assert second.post("/documents", files=pdf_file(data)).status_code == 201
+        assert second.get("/documents").json() == [record]
+        assert second.get(f"/documents/{record['id']}").json() == record
+        assert second.post("/documents", files=pdf_file(data)).status_code == 409
     assert (upload_dir / f"{record['id']}.pdf").read_bytes() == data
-    assert len(list(upload_dir.iterdir())) == 2
+    assert len(list(upload_dir.iterdir())) == 1

@@ -5,10 +5,97 @@ using passages from uploaded PDFs and points readers to the source pages.
 
 ## Current status
 
-**Milestones 1–5 are complete.** The server stores original PDFs locally. Part 2.4 replaced JSON creation with a required multipart
+**Milestones 1–9 are complete.** The server stores original PDFs locally. Part 2.4 replaced JSON creation with a required multipart
 PDF upload at `POST /documents`. Existing JSON clients must switch to a file
 field named `file`. The API still serves `GET /` and `GET /health`.
-Question answering and persistent metadata are planned.
+SQLite persists metadata, pages, chunks, conversations and citations. Local Ollama generates grounded answers.
+
+## Run the Streamlit application
+
+Run these in two terminals from the project root after development setup.
+Keep Ollama running with `qwen2.5:1.5b` available.
+
+**Terminal 1 — API**
+
+```bash
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+**Terminal 2 — Streamlit**
+
+```bash
+API_BASE_URL=http://127.0.0.1:8000 .venv/bin/python -m streamlit run frontend/app.py --server.address 127.0.0.1 --server.port 8501
+```
+
+Open [Chat with Your Documents](http://localhost:8501). Choose one or more
+text PDFs and click **Process PDFs**. Check the filenames above the chat,
+then ask a question. Expand a source to see its page and excerpt. Start a
+new conversation to include documents outside the current selection.
+New chats are saved with the first successful answer. The frontend makes
+HTTP requests only and defaults to the local API shown above.
+
+**Developer mode** shows the original question, retrieval query, scores,
+IDs and supplied chunks. Model, counts and timings are available for the
+last 30 turns generated in the current browser session. Reopened history
+falls back to persisted queries and citations when diagnostics are absent.
+After a timeout, refresh before retrying. The backend may still finish.
+
+### Local question answering
+
+Start Ollama with `ollama serve` if it is not running. Install the model once with
+`ollama pull qwen2.5:1.5b`. Use the server and upload instructions below, then run
+
+```bash
+curl -sS http://localhost:8000/chat -H 'Content-Type: application/json' \
+  -d '{"question":"What is deadlock?","document_ids":[],"top_k":3}'
+```
+
+For a new conversation, omitted or empty selection includes all active documents. Chat rejects
+unknown selected IDs (404), an empty index (409) and invalid input (422).
+Standalone search retains its earlier behavior. The response includes
+`answer`, `insufficient_evidence`, `sources` (excerpts sent to Qwen),
+`cited_source_ids` (validated labels only), `retrieval_ms`, `generation_ms`
+and `total_ms`. A cosine score measures retrieval similarity. Citation checks
+verify identifiers only. Check factual support against the excerpts.
+
+| Environment variable | Default |
+| --- | --- |
+| OLLAMA_BASE_URL | http://localhost:11434 |
+| OLLAMA_MODEL | qwen2.5:1.5b |
+| OLLAMA_TIMEOUT_SECONDS | 180 |
+| OLLAMA_TEMPERATURE | 0.1 |
+| OLLAMA_NUM_CTX | 4096 |
+| OLLAMA_NUM_PREDICT | 384 |
+| RAG_TOP_K | 3 |
+| RAG_MIN_SIMILARITY | unset, no cutoff |
+
+Set environment variables before startup. Use a trusted local Ollama server
+supporting JSON schema output. Chat sends the question and selected excerpts
+to that server. Invalid answers or citations return 502, unavailable models
+or services return 503 and timeouts return 504. Upload and search work
+independently of Ollama. See [M6 verification](docs/milestone_notes/milestone6.md).
+
+### Persistent conversations
+
+POST /chat creates a conversation on the first successful answer. Send the
+returned `conversation_id` with the next question. Each response includes
+the standalone `retrieval_query` and `citations` for validated source labels.
+The original question is stored separately. A bounded rule-based rewrite
+handles common pronoun follow-ups using the last four user questions.
+
+| Method | Path | Use |
+| --- | --- | --- |
+| POST | /conversations | Create with e.g. `{"title":"OS","document_ids":[]}` |
+| GET | /conversations | List newest first |
+| GET | /conversations/{id} | Read title and selection |
+| GET | /conversations/{id}/messages | Read ordered turns and citation snapshots |
+| DELETE | /conversations/{id} | Remove chat, messages and citations, retaining PDFs |
+
+A nonempty selection restricts the conversation. Omit IDs or send an empty
+list to reuse its selection. A successful turn can narrow that selection.
+To expand it, start another conversation. Conflicting IDs or deletion of the
+last selected document produce 409. Unrestricted conversations include future
+uploads. [Persistence details](docs/milestone_notes/persistence.md)
 
 ### Semantic retrieval on CPU
 
@@ -46,16 +133,24 @@ the project root. Set `PDF_UPLOAD_DIR` before startup to change the directory.
 Relative overrides resolve from the server working directory. Use a private
 directory. The files are unencrypted and accumulate without a quota.
 
-Within one server session, identical bytes return 409 even after renaming.
+Across restarts, identical bytes return 409 even after renaming.
 Different PDFs can share a display name. DELETE removes the PDF, metadata,
 pages and hash, allowing re-upload. If the file is already missing, DELETE
 still clears the record. Until then, cached pages and duplicate checks remain active.
 Other deletion errors leave the record available for retry.
 
-**Restarting or reloading clears all metadata, pages, hashes and searchable chunks.** Existing
-PDFs stay untouched. The server does not scan or reindex them. Old UUIDs
-return 404 and re-uploading creates a second copy. Manage previous sessions'
-files manually with the server stopped. Keep backups of important originals.
+Restarting reloads the database and verifies the FAISS snapshot. The default
+catalog is `data/uploads.sqlite3` beside `data/uploads/`. PDF_UPLOAD_DIR selects
+a directory and its sibling database named after the directory. Keep the
+database, PDFs and sibling indexes private and backed up. Use one server worker.
+To register old UUID files with the server stopped, run
+`.venv/bin/python -m app.import_legacy`. Existing bytes are never overwritten.
+A legacy filename defaults to its UUID name and creation time to file mtime.
+Unregistered duplicate files remain untouched and can be imported again if
+their indexed copy is later removed and the importer is rerun.
+
+Deleting a document preserves historical conversation excerpts, filenames and
+IDs with `source_deleted=true`. Delete those conversations to remove their history.
 
 `app.services.pdf_extractor.extract_pdf(pdf_bytes)` accepts PDF bytes and returns
 `pages`, `page_count` and `total_character_count`. Each page has a one-based
@@ -96,8 +191,8 @@ expand an operation, choose **Try it out**, supply inputs and select **Execute**
 | Status | Policy |
 | --- | --- |
 | 400 | Empty file, non-PDF bytes, unreadable or automatically repaired PDF. Malformed multipart framing can also fail during parsing. |
-| 404 | Well-formed UUID absent from memory, including after deletion |
-| 409 | Identical PDF bytes already registered in this session |
+| 404 | Well-formed UUID absent from SQLite, including after deletion |
+| 409 | Identical PDF bytes already registered in SQLite |
 | 500 | Upload read, storage or deletion failed |
 | 413 | File bytes exceed MAX_PDF_BYTES (default 20971520, exactly 20 MiB allowed) |
 | 415 | Missing or unsupported part MIME type, or extension other than .pdf ignoring case |
@@ -106,7 +201,7 @@ expand an operation, choose **Try it out**, supply inputs and select **Execute**
 For multiple violations, FastAPI checks the form first, then the application checks
 the name and part type, byte limit, SHA-256 digest and PDF contents. The name is display data
 only. The server never uses it as a filesystem path. Only successful uploads
-enter memory. Change limits with positive integers before starting the server,
+enter the catalog. Change limits with positive integers before starting the server,
 for example `MAX_PDF_BYTES=1048576 MAX_PDF_PAGES=10 .venv/bin/python -m uvicorn app.main:app`.
 
 Use one Uvicorn worker. One spawned process handles extraction sequentially.
@@ -136,8 +231,8 @@ Run `.venv/bin/python -m pytest -q tests/test_pdf_extractor.py` for the
 standalone extractor tests. They generate synthetic files in memory.
 
 For offline doubles use `.venv/bin/python -m pytest -m "not real_model"`.
-For the complete suite with cached weights use
-`RUN_REAL_MODEL=1 HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q`.
+For the complete suite with cached weights and local Ollama use
+`RUN_REAL_CHAT=1 RUN_REAL_MODEL=1 HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q`.
 
 ## Milestone 2 verification
 
@@ -164,7 +259,7 @@ versions. Indirect dependencies can change between installations.
 Keep private documents under uploads/ or private/ and secrets in .env.
 Check Git status before staging files.
 
-## Planned architecture and stack
+## Architecture and planned deployment
 
 - **Ingestion** — Streamlit sends a PDF to a Python FastAPI backend served
   by Uvicorn. PyMuPDF extracts page text. Python code splits it into chunks

@@ -39,3 +39,56 @@ class SearchHit(BaseModel):
 class SearchResponse(BaseModel):
     results: list[SearchHit]
     latency_ms: float
+
+
+class ChatRequest(BaseModel):
+    conversation_id: UUID | None = None
+    model_config = {"extra": "forbid", "str_strip_whitespace": True}
+    question: str = Field(min_length=1, max_length=4096)
+    top_k: int | None = Field(default=None, ge=1, le=100, strict=True)
+    document_ids: list[UUID] = Field(default_factory=list)
+
+
+class Evidence(SearchHit):
+    label: str
+
+
+class ChatResponse(BaseModel):
+    assistant_message_id: int
+    model_name: str | None
+    retrieved_chunk_count: int
+    conversation_id: UUID
+    retrieval_query: str
+    citations: list[Evidence]
+    answer: str
+    insufficient_evidence: bool
+    sources: list[Evidence]
+    cited_source_ids: list[str]
+    retrieval_ms: float
+    generation_ms: float
+    total_ms: float
+
+
+class ConversationCreate(BaseModel):
+    model_config = {"extra": "forbid", "str_strip_whitespace": True}
+    title: str = Field("New conversation", min_length=1, max_length=200)
+    document_ids: list[UUID] = Field(default_factory=list)
+
+
+class ConversationView(ConversationCreate):
+    id: UUID
+    created_at: datetime
+    restricted: bool
+
+
+class HistoricalCitation(Evidence):
+    source_deleted: bool
+
+
+class MessageView(BaseModel):
+    id: int
+    role: Literal["user", "assistant"]
+    content: str
+    retrieval_query: str | None
+    created_at: datetime
+    citations: list[HistoricalCitation]

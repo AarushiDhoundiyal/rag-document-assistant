@@ -46,7 +46,8 @@ class FlatIndex:
         return matches
 
     def header(self) -> bytes:
-        return json.dumps([self.signature, [str(c.id) for c in self.chunks]]).encode() + b"\n"
+        rows = [(str(c.id), hashlib.sha256(c.text.encode()).hexdigest()) for c in self.chunks]
+        return json.dumps([self.signature, rows]).encode() + b"\n"
 
     def persist(self, directory: Path) -> None:
         if not self.chunks:
@@ -65,8 +66,17 @@ class FlatIndex:
         self.path = path
         self.checksum = hashlib.sha256(data).hexdigest()
 
+    @classmethod
+    def load(cls, chunks: list[Chunk], signature: str, path: Path, checksum: str) -> "FlatIndex":
+        candidate = cls([], np.empty((0, DIM), dtype=np.float32), signature)
+        candidate.chunks = chunks
+        candidate.path = path
+        candidate.checksum = checksum
+        candidate.restore(signature)
+        return candidate
+
     def restore(self, signature: str) -> None:
-        # Trust only the live session's digest and ordered IDs. Never deserialize FAISS files.
+        # Trust only the SQL catalog's digest and ordered IDs. Never deserialize FAISS files.
         if signature != self.signature or self.path is None:
             raise ValueError("Missing or incompatible snapshot.")
         header = self.header()

@@ -104,8 +104,7 @@ def get_document(request: Request, document_id: UUID) -> DocumentResponse:
 
 @documents.get("/{document_id}/pages", responses=NOT_FOUND)
 def get_pages(request: Request, document_id: UUID) -> list[PageResponse]:
-    pages = find_document(request, document_id).extraction.pages
-    return [PageResponse(page_number=page.page_number, text=page.cleaned_text) for page in pages]
+    return find_document(request, document_id).pages
 
 
 @documents.delete(

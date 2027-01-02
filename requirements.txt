@@ -9,3 +9,6 @@ numpy==1.26.4
 sentence-transformers==5.1.2
 transformers==4.57.3
 faiss-cpu==1.10.0
+httpx==0.29.0
+SQLAlchemy==2.0.44
+streamlit==1.54.0

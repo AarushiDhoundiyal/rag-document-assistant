@@ -1,110 +1,192 @@
 import hashlib
-from dataclasses import dataclass
+import logging
+import os
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Lock
+from threading import Lock, RLock
 from uuid import UUID, uuid4
 
-from app.services.chunking import Chunk
+from sqlalchemy import delete, select, update
+from sqlalchemy.orm import Session
+
+from app.database import ChunkRow, Database, Document, Page, Snapshot
+from app.schemas import DocumentResponse, PageResponse
+from app.services.chunking import DEFAULT, Chunk
 from app.services.embeddings import Encoder, RetrievalError
-from app.services.retrieval import FlatIndex
-from app.schemas import DocumentResponse
 from app.services.pdf_extractor import ExtractionResult
+from app.services.retrieval import FlatIndex
+
+
+class MissingDocumentError(LookupError):
+    """At least one selected document is absent."""
+
+
+class EmptyIndexError(LookupError):
+    """There is no indexed evidence."""
 
 
 class DuplicatePDFError(ValueError):
-    """The same bytes are already registered in this session."""
+    """The same bytes are already registered."""
 
 
 @dataclass(frozen=True)
 class StoredDocument:
     metadata: DocumentResponse
-    extraction: ExtractionResult
-    digest: str
+    pages: list[PageResponse]
     chunks: list[Chunk]
 
 
+def read_chunks(session: Session, document_id: UUID | None = None) -> list[Chunk]:
+    query = select(ChunkRow).order_by(ChunkRow.sequence)
+    if document_id is not None:
+        query = query.where(ChunkRow.document_id == document_id)
+    return [Chunk(c.id, c.document_id, c.page_number, c.position, c.start, c.end,
+                  c.token_count, c.text) for c in session.scalars(query)]
+
+
+def register_snapshot(session: Session, candidate: FlatIndex) -> None:
+    session.execute(delete(Snapshot))
+    if candidate.path:
+        session.add(Snapshot(id=1, generation=UUID(candidate.path.stem),
+                             checksum=candidate.checksum, signature=candidate.signature))
+
+
 class DocumentStore:
-    """One application session with persistent originals and temporary indexes."""
+    """SQLite owns document state. FAISS is a replaceable search cache."""
 
     def __init__(self, directory: Path, encoder: Encoder) -> None:
         self.directory = directory
         self.encoder = encoder
         self.index_dir = directory.parent / "indexes"
+        self.db = Database(directory.with_name(directory.name + ".sqlite3"))
+        self._lock = RLock()
+        self.turn_lock = Lock()
         self.index = FlatIndex([], encoder.encode([]), encoder.signature)
-        self._documents: dict[UUID, StoredDocument] = {}
-        self._hashes: dict[str, UUID] = {}
-        self._lock = Lock()
+        self._load_catalog()
+
+    def _load_catalog(self) -> None:
+        with self.db.session() as session:
+            chunks = read_chunks(session)
+            snapshot = session.get(Snapshot, 1)
+        if not chunks:
+            self.index = FlatIndex([], self.encoder.encode([]), self.encoder.signature)
+            return
+        if snapshot and snapshot.signature == self.encoder.signature:
+            path = self.index_dir / f"{snapshot.generation}.flat"
+            try:
+                self.index = FlatIndex.load(chunks, self.encoder.signature, path, snapshot.checksum)
+                return
+            except (OSError, ValueError, RetrievalError):
+                logging.warning("Invalid index snapshot. Rebuilding from SQLite.")
+        self.rebuild()
 
     def check_content(self, data: bytes) -> str:
         digest = hashlib.sha256(data).hexdigest()
-        with self._lock:
-            if digest in self._hashes:
+        with self.db.session() as session:
+            if session.scalar(select(Document.id).where(Document.digest == digest)):
                 raise DuplicatePDFError("This PDF has already been uploaded.")
         return digest
 
-    def save(
-        self, name: str, data: bytes, digest: str, result: ExtractionResult
-    ) -> DocumentResponse:
+    def save(self, name: str, data: bytes, digest: str, result: ExtractionResult,
+             *, legacy_id: UUID | None = None) -> DocumentResponse:
+        document_id = legacy_id or uuid4()
+        path = self.directory / f"{document_id}.pdf"
+        created = datetime.now(timezone.utc)
+        if legacy_id:
+            created = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
         metadata = DocumentResponse(
-            id=uuid4(),
-            filename=name,
-            file_size_bytes=len(data),
-            page_count=result.page_count,
-            total_character_count=result.total_character_count,
-            created_at=datetime.now(timezone.utc),
+            id=document_id, filename=name, file_size_bytes=len(data),
+            page_count=result.page_count, total_character_count=result.total_character_count,
+            created_at=created,
         )
-        chunks, vectors = self.encoder.prepare(metadata.id, result)
-        path = self.directory / f"{metadata.id}.pdf"
+        chunks, vectors = self.encoder.prepare(document_id, result)
         self.directory.mkdir(parents=True, exist_ok=True)
         with self._lock:
-            # Recheck at publication in case another writer finished first.
-            if digest in self._hashes:
-                raise DuplicatePDFError("This PDF has already been uploaded.")
+            with self.db.session() as session:
+                if session.scalar(select(Document.id).where(Document.digest == digest)):
+                    raise DuplicatePDFError("This PDF has already been uploaded.")
             self._ensure_index()
             candidate = self.index.updated(self.encoder, chunks, vectors)
-            # Exclusive creation must succeed before we own the path for cleanup.
-            output = path.open("xb")
+            created_file = False
             try:
-                with output:
-                    if output.write(data) != len(data):
-                        raise OSError("Incomplete PDF write")
+                if legacy_id is None:
+                    with path.open("xb") as output:
+                        created_file = True
+                        if output.write(data) != len(data):
+                            raise OSError("Incomplete PDF write")
                 candidate.persist(self.index_dir)
-                self._documents[metadata.id] = StoredDocument(metadata, result, digest, chunks)
-                self._hashes[digest] = metadata.id
+                with self.db.session.begin() as session:
+                    session.add(Document(**metadata.model_dump(exclude={"created_at"}),
+                                         created_at=created.isoformat(), digest=digest,
+                                         chunk_count=len(chunks), chunk_config=asdict(DEFAULT),
+                                         embedding=self.encoder.signature))
+                    session.flush()
+                    session.add_all(Page(document_id=document_id, page_number=p.page_number,
+                                         raw_text=p.text, cleaned_text=p.cleaned_text)
+                                    for p in result.pages)
+                    session.flush()
+                    session.add_all(ChunkRow(**asdict(chunk)) for chunk in chunks)
+                    register_snapshot(session, candidate)
             except Exception:
                 candidate.discard()
-                self._documents.pop(metadata.id, None)
-                self._hashes.pop(digest, None)
-                path.unlink(missing_ok=True)
+                if created_file:
+                    path.unlink(missing_ok=True)
                 raise
             self._publish(candidate)
         return metadata
 
     def list_metadata(self) -> list[DocumentResponse]:
-        with self._lock:
-            return [item.metadata for item in self._documents.values()]
+        with self.db.session() as session:
+            return [DocumentResponse.model_validate(row, from_attributes=True)
+                    for row in session.scalars(select(Document).order_by(Document.created_at))]
 
     def get(self, document_id: UUID) -> StoredDocument | None:
-        with self._lock:
-            return self._documents.get(document_id)
+        with self._lock, self.db.session() as session:
+            row = session.get(Document, document_id)
+            if row is None:
+                return None
+            pages = session.scalars(select(Page).where(Page.document_id == document_id)
+                                    .order_by(Page.page_number))
+            return StoredDocument(DocumentResponse.model_validate(row, from_attributes=True),
+                                  [PageResponse(page_number=p.page_number, text=p.cleaned_text)
+                                   for p in pages], read_chunks(session, document_id))
 
     def delete(self, document_id: UUID) -> bool:
         with self._lock:
-            item = self._documents.get(document_id)
-            if item is None:
-                return False
             self._ensure_index()
+            with self.db.session() as session:
+                if not session.get(Document, document_id):
+                    return False
             candidate = self.index.updated(self.encoder, [], self.encoder.encode([]), document_id)
             candidate.persist(self.index_dir)
+            path = self.directory / f"{document_id}.pdf"
+            backup = self.directory / f".{uuid4()}.pending"
+            linked = False
             try:
-                (self.directory / f"{document_id}.pdf").unlink(missing_ok=True)
-            except OSError:
+                with self.db.session.begin() as session:
+                    session.execute(delete(Document).where(Document.id == document_id))
+                    register_snapshot(session, candidate)
+                    session.flush()
+                    # Keep the original inode available until the SQL commit succeeds.
+                    if path.exists():
+                        os.link(path, backup)
+                        linked = True
+                        path.unlink()
+            except Exception:
                 candidate.discard()
+                if linked:
+                    if path.exists():
+                        os.remove(backup)
+                    else:
+                        os.rename(backup, path)
                 raise
             self._publish(candidate)
-            del self._hashes[item.digest]
-            del self._documents[document_id]
+            if linked:
+                try:
+                    backup.unlink()
+                except OSError:
+                    logging.exception("Could not remove pending PDF backup")
             return True
 
     def _publish(self, candidate: FlatIndex) -> None:
@@ -113,34 +195,48 @@ class DocumentStore:
 
     def rebuild(self) -> None:
         with self._lock:
-            self._rebuild()
-
-    def _rebuild(self) -> None:
-        chunks = [c for item in self._documents.values() for c in item.chunks]
-        vectors = self.encoder.encode([c.text for c in chunks])
-        candidate = FlatIndex(chunks, vectors, self.encoder.signature)
-        candidate.persist(self.index_dir)
-        self._publish(candidate)
+            with self.db.session() as session:
+                chunks = read_chunks(session)
+            vectors = self.encoder.encode([c.text for c in chunks])
+            candidate = FlatIndex(chunks, vectors, self.encoder.signature)
+            candidate.persist(self.index_dir)
+            try:
+                with self.db.session.begin() as session:
+                    session.execute(update(Document).values(embedding=self.encoder.signature))
+                    register_snapshot(session, candidate)
+            except Exception:
+                candidate.discard()
+                raise
+            self._publish(candidate)
 
     def _ensure_index(self) -> None:
-        if self.index.signature != self.encoder.signature:
-            self._rebuild()
+        # Detect a completed legacy import while a development server was idle.
+        with self.db.session() as session:
+            generation = session.scalar(select(Snapshot.generation))
+        current = UUID(self.index.path.stem) if self.index.path else None
+        if generation != current:
+            self._load_catalog()
+        elif self.index.signature != self.encoder.signature:
+            self.rebuild()
         elif self.index.index.ntotal != len(self.index.chunks):
             try:
                 self.index.restore(self.encoder.signature)
             except (OSError, ValueError, RetrievalError):
-                self._rebuild()
+                self.rebuild()
 
-    def search(self, query: str, top_k: int, selected: set[UUID]):
-        with self._lock:
-            if not self._documents:
-                return []
+    def search(self, query: str, top_k: int, selected: set[UUID], *,
+               require_documents: bool = False) -> list[dict]:
+        with self._lock, self.db.session() as session:
+            names = dict(session.execute(select(Document.id, Document.filename)).all())
+            if require_documents and selected.difference(names):
+                raise MissingDocumentError("One or more selected documents do not exist.")
             self._ensure_index()
+            if not self.index.chunks:
+                if require_documents:
+                    raise EmptyIndexError("No documents indexed. Upload a text PDF first.")
+                return []
             vector = self.encoder.encode([query])
             hits = self.index.search(vector, top_k, selected)
-            return [
-                dict(chunk_id=c.id, document_id=c.document_id,
-                     filename=self._documents[c.document_id].metadata.filename,
-                     page_number=c.page_number, text=c.text, score=score)
-                for c, score in hits
-            ]
+            return [dict(chunk_id=c.id, document_id=c.document_id, filename=names[c.document_id],
+                         page_number=c.page_number, text=c.text, score=score)
+                    for c, score in hits]

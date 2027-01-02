@@ -1,0 +1,14 @@
+[theme]
+primaryColor = "#147D79"
+baseRadius = "medium"
+showWidgetBorder = true
+
+[browser]
+gatherUsageStats = false
+
+[runner]
+fastReruns = false
+
+[client]
+toolbarMode = "minimal"
+showErrorDetails = "none"

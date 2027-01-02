@@ -1,6 +1,6 @@
 # Project roadmap
 
-M0 through M5 are complete. M6 through M11 are planned.
+M0 through M9 are complete. M10 and M11 are planned.
 
 ## Verified milestones
 
@@ -14,6 +14,13 @@ M0 through M5 are complete. M6 through M11 are planned.
 - [x] M3 — Verified page-local fixed and sentence-aware chunking, ranges and pagination.
 - [x] M4 — Verified pinned CPU MiniLM with normalized 384-dimensional embeddings.
 - [x] M5 — Verified exact FAISS search, filtering, recovery and deletion. [93 passing tests and benchmark](docs/milestone_notes/retrieval.md).
+
+- [x] M6 — Verified local Qwen answers and page-linked citations. [115 tests passed](docs/milestone_notes/milestone6.md).
+
+- [x] M7 — SQLite catalog, transactional document updates and verified FAISS reload and recovery.
+- [x] M8 — Persistent conversations, follow-up retrieval and citation snapshots. [126 tests and real restart](docs/milestone_notes/persistence.md).
+
+- [x] M9 — [Streamlit frontend](README.md#run-the-streamlit-application). 133 tests passed including seven client and UI cases. Chromium verified multi-upload, selection, local Qwen chat, source expansion, follow-up, history reopening and confirmed deletion.
 
 ## Milestones
 

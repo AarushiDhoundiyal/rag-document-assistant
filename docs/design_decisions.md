@@ -68,3 +68,41 @@ Store only ordered IDs, an embedding signature and little-endian float32 vectors
 The active session holds the expected digest. Recovery checks the bounded size,
 header, digest and vectors, rebuilding from live chunks if needed. Never read a
 serialized native index. See [session limits](milestone_notes/retrieval.md).
+
+## M6 — Local generation
+
+Reuse the normalized query and FAISS path. Chat validates selected document
+IDs inside the store lock and releases it before inference. HTTPX is now a
+runtime dependency. A shared synchronous client calls local Ollama from a
+FastAPI worker thread with environment proxies disabled. No paid fallback.
+
+The prompt reserves output and chat template space and budgets UTF-8 bytes
+conservatively for Qwen. Final excerpts can be shortened. Evidence is quoted,
+with source-like markers escaped. Model-generated labels must belong to the
+request's source set. A structured citation list supplies the suffix when
+inline labels are absent. Reject conflicting or unknown labels. No similarity
+cutoff is assumed. Threshold filtering can skip generation completely.
+
+## M7–M8 — Durable retrieval and conversation isolation
+
+SQLite supersedes M2–M6 session-only storage. SQLAlchemy sessions enforce
+foreign keys. Persist the snapshot UUID, checksum and encoder signature in
+the same transaction as document changes. Validate ordered chunk IDs and text
+digests before reusing vectors. Regenerate from SQL on mismatch. Use one worker.
+
+Document selection can narrow on successful turns. A separate restriction flag
+prevents accidental expansion if a cascade removes the last selected document.
+Save both messages and only validated citations together. Historical excerpts
+survive deletion with a nulled live chunk reference. Conversation deletion
+removes these snapshots. No prior assistant answer is used as document evidence.
+
+## M9 — Streamlit client
+
+Use a session-local selection and an explicit multi-upload form. A new chat
+starts on its first successful POST. Consume pending submissions before
+network I/O and avoid automatic POST retries. A disabled composer prevents
+empty selections from falling back to a global search. Use plain text for
+untrusted messages and excerpts, and escape dynamic Markdown labels.
+The API returns message identity, retrieved count and generation model.
+Keep live diagnostics in the browser session's Streamlit state, keyed by
+conversation and assistant message. Saved messages remain authoritative.
