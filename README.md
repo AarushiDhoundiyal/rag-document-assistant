@@ -5,10 +5,39 @@ using passages from uploaded PDFs and points readers to the source pages.
 
 ## Current status
 
-**Milestone 2 is complete.** The server stores original PDFs locally. Part 2.4 replaced JSON creation with a required multipart
+**Milestones 1–5 are complete.** The server stores original PDFs locally. Part 2.4 replaced JSON creation with a required multipart
 PDF upload at `POST /documents`. Existing JSON clients must switch to a file
 field named `file`. The API still serves `GET /` and `GET /health`.
 Question answering and persistent metadata are planned.
+
+### Semantic retrieval on CPU
+
+Run `.venv/bin/python -m uvicorn app.main:app` with one worker. Upload one
+text PDF with the Swagger form or `curl -F 'file=@notes.pdf;type=application/pdf' http://localhost:8000/documents`.
+A 201 response means validation, extraction, cleaning, chunking, CPU embedding,
+indexing and storage succeeded. The first upload loads the pinned MiniLM model.
+The server uses local weights under `models/<revision>/` when present, otherwise
+the Hugging Face cache or a first-use download. Model failures return 503.
+Set `EMBED_BATCH_SIZE` before startup to override 16.
+
+- `GET /documents/{document_id}/chunks?offset=0&limit=20` returns an ordered
+  array. Offset is zero-based and limit accepts 1–100. Each chunk has a UUID,
+  document UUID, one-based page, zero-based document position, cleaned text,
+  content token count, and half-open page character offsets `start` and `end`.
+- `POST /search` returns `latency_ms` and `results` with chunk and document
+  IDs, filename, page number, text and cosine score. Omit `document_ids` or
+  send an empty array to search all active documents. A nonempty array limits
+  eligible hits before choosing the final top K. Unknown UUIDs match nothing.
+  Results may be empty. The default is three hits, with 1–100 allowed.
+  Blank queries and malformed selections return 422. With active documents,
+  queries exceeding 256 encoded tokens are rejected without truncation.
+
+```bash
+curl -sS http://localhost:8000/search -H 'Content-Type: application/json' \
+  -d '{"query":"What are the necessary conditions for deadlock?","top_k":3,"document_ids":[]}'
+```
+
+[Retrieval verification and benchmark](docs/milestone_notes/retrieval.md)
 
 ### Local storage and restarts
 
@@ -23,7 +52,7 @@ pages and hash, allowing re-upload. If the file is already missing, DELETE
 still clears the record. Until then, cached pages and duplicate checks remain active.
 Other deletion errors leave the record available for retry.
 
-**Restarting or reloading clears all metadata, pages and hashes.** Existing
+**Restarting or reloading clears all metadata, pages, hashes and searchable chunks.** Existing
 PDFs stay untouched. The server does not scan or reindex them. Old UUIDs
 return 404 and re-uploading creates a second copy. Manage previous sessions'
 files manually with the server stopped. Keep backups of important originals.
@@ -105,6 +134,10 @@ temporary directory for uploaded PDFs. The restart test reuses its own
 directory across two server sessions.
 Run `.venv/bin/python -m pytest -q tests/test_pdf_extractor.py` for the
 standalone extractor tests. They generate synthetic files in memory.
+
+For offline doubles use `.venv/bin/python -m pytest -m "not real_model"`.
+For the complete suite with cached weights use
+`RUN_REAL_MODEL=1 HF_HUB_OFFLINE=1 .venv/bin/python -m pytest -q`.
 
 ## Milestone 2 verification
 

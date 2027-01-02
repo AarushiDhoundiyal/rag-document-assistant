@@ -1,0 +1,56 @@
+{
+  "model": "sentence-transformers/all-MiniLM-L6-v2@1110a243fdf4706b3f48f1d95db1a4f5529b4d41:384:float32:l2:256",
+  "numpy": "1.26.4",
+  "faiss": "1.10.0",
+  "warmups": 1,
+  "repetitions": 7,
+  "statistic": "median",
+  "top_k": 3,
+  "chunking": [
+    {
+      "strategy": "fixed",
+      "size": 100,
+      "overlap": 15,
+      "chunks": 19,
+      "ms": 21.186738013057038
+    },
+    {
+      "strategy": "fixed",
+      "size": 200,
+      "overlap": 30,
+      "chunks": 9,
+      "ms": 17.059434991097078
+    },
+    {
+      "strategy": "sentence",
+      "size": 100,
+      "overlap": 15,
+      "chunks": 19,
+      "ms": 19.2816769995261
+    },
+    {
+      "strategy": "sentence",
+      "size": 200,
+      "overlap": 30,
+      "chunks": 10,
+      "ms": 17.950790002942085
+    }
+  ],
+  "retrieval": [
+    {
+      "rows": 100,
+      "numpy_ms": 0.011050986358895898,
+      "faiss_ms": 0.007573980838060379
+    },
+    {
+      "rows": 1000,
+      "numpy_ms": 0.04057798651047051,
+      "faiss_ms": 0.04657902172766626
+    },
+    {
+      "rows": 5000,
+      "numpy_ms": 0.78235098044388,
+      "faiss_ms": 0.5223159969318658
+    }
+  ]
+}

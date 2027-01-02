@@ -50,3 +50,21 @@ punctuation and idempotence together in the cleaner tests. Document DELETE
 storage errors in OpenAPI. Time cleaning within the real extractor and
 subtract that interval from extraction to avoid double counting. Preserve raw
 trials alongside medians in the [review](milestone_notes/milestone2.md#benchmark).
+
+## M3–M5 — Single-worker retrieval
+
+Use one lazy CPU MiniLM encoder per store. Its fast tokenizer provides offsets.
+Page-local chunks consume 200 content tokens with a target overlap of 30.
+Sentence-aware splitting can reduce overlap to keep a sentence intact.
+Recheck standalone WordPiece lengths including special tokens. Reject input
+that cannot fit. No source page text is rewritten by chunking.
+
+Construct the next IndexFlatIP and snapshot before publishing a mutation under
+the store lock. Rebuilding on edits fits this small local workload. Filtered
+queries inspect all ranked rows before taking eligible hits. Both choices cost
+linear work and large edits temporarily need extra memory.
+
+Store only ordered IDs, an embedding signature and little-endian float32 vectors.
+The active session holds the expected digest. Recovery checks the bounded size,
+header, digest and vectors, rebuilding from live chunks if needed. Never read a
+serialized native index. See [session limits](milestone_notes/retrieval.md).

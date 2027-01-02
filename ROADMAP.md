@@ -1,6 +1,6 @@
 # Project roadmap
 
-M0 through M2 are complete. M3 through M11 are planned.
+M0 through M5 are complete. M6 through M11 are planned.
 
 ## Verified milestones
 
@@ -10,6 +10,10 @@ M0 through M2 are complete. M3 through M11 are planned.
   All 34 tests passed in both orders. See the [review notes](docs/milestone_notes/milestone1.md).
 
 - [x] M2 — Verified multipart ingestion, cleaned pages, rejection paths, local storage and five synthetic benchmark sizes. See the [review](docs/milestone_notes/milestone2.md).
+
+- [x] M3 — Verified page-local fixed and sentence-aware chunking, ranges and pagination.
+- [x] M4 — Verified pinned CPU MiniLM with normalized 384-dimensional embeddings.
+- [x] M5 — Verified exact FAISS search, filtering, recovery and deletion. [93 passing tests and benchmark](docs/milestone_notes/retrieval.md).
 
 ## Milestones
 

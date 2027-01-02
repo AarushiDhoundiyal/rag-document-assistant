@@ -1,10 +1,12 @@
 import asyncio
+from time import perf_counter
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
 
-from app.schemas import DocumentResponse, PageResponse
+from app.schemas import DocumentResponse, PageResponse, SearchRequest, SearchResponse
+from app.services.chunking import Chunk
 from app.services import upload
 from app.services.pdf_extractor import (
     EncryptedPDFError,
@@ -16,7 +18,8 @@ from app.services.pdf_extractor import (
 from app.services.storage import DuplicatePDFError, StoredDocument
 
 
-router = APIRouter(prefix="/documents", tags=["Documents"])
+router = APIRouter()
+documents = APIRouter(prefix="/documents", tags=["Documents"])
 NOT_FOUND = {404: {"description": "Document not found"}}
 
 
@@ -56,11 +59,12 @@ async def process_upload(request: Request, file: UploadFile) -> DocumentResponse
         raise HTTPException(422, str(exc)) from exc
 
 
-@router.post(
+@documents.post(
     "",
     status_code=201,
     responses={
         400: {"description": "Empty, unreadable, repaired or non-PDF data"},
+        503: {"description": "Embedding model unavailable"},
         409: {"description": "Duplicate PDF in this session"},
         500: {"description": "PDF read or storage failed"},
         413: {"description": "File exceeds the byte limit"},
@@ -75,10 +79,13 @@ async def create_document(
     ],
 ) -> DocumentResponse:
     """Upload one PDF. Return metadata after successful extraction."""
-    return await process_upload(request, file)
+    try:
+        return await process_upload(request, file)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
-@router.get("")
+@documents.get("")
 def list_documents(request: Request) -> list[DocumentResponse]:
     return request.app.state.store.list_metadata()
 
@@ -90,18 +97,18 @@ def find_document(request: Request, document_id: UUID) -> StoredDocument:
     return document
 
 
-@router.get("/{document_id}", responses=NOT_FOUND)
+@documents.get("/{document_id}", responses=NOT_FOUND)
 def get_document(request: Request, document_id: UUID) -> DocumentResponse:
     return find_document(request, document_id).metadata
 
 
-@router.get("/{document_id}/pages", responses=NOT_FOUND)
+@documents.get("/{document_id}/pages", responses=NOT_FOUND)
 def get_pages(request: Request, document_id: UUID) -> list[PageResponse]:
     pages = find_document(request, document_id).extraction.pages
     return [PageResponse(page_number=page.page_number, text=page.cleaned_text) for page in pages]
 
 
-@router.delete(
+@documents.delete(
     "/{document_id}",
     status_code=204,
     responses={**NOT_FOUND, 500: {"description": "Stored PDF deletion failed"}},
@@ -114,3 +121,25 @@ def delete_document(request: Request, document_id: UUID) -> Response:
     if not removed:
         raise HTTPException(404, "Document not found")
     return Response(status_code=204)
+
+
+@documents.get("/{document_id}/chunks", responses=NOT_FOUND)
+def get_chunks(request: Request, document_id: UUID, offset: int = Query(0, ge=0),
+               limit: int = Query(20, ge=1, le=100)) -> list[Chunk]:
+    return find_document(request, document_id).chunks[offset:offset + limit]
+
+
+router.include_router(documents)
+
+
+@router.post("/search", tags=["Retrieval"], responses={503: {"description": "Model unavailable"}})
+def search(request: Request, body: SearchRequest) -> SearchResponse:
+    """Omitted or empty document_ids searches all active documents."""
+    start = perf_counter()
+    try:
+        hits = request.app.state.store.search(body.query, body.top_k, set(body.document_ids))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(500, "Index recovery failed.") from exc
+    return SearchResponse(results=hits, latency_ms=(perf_counter() - start) * 1000)
